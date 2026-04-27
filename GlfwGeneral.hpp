@@ -56,13 +56,13 @@ inline void TitleFps() {
     }
 }
 
-void MakeWindowFullScreen() {
+inline void MakeWindowFullScreen() {
     const GLFWvidmode* pMode = glfwGetVideoMode(pMonitor);
     glfwSetWindowMonitor(pWindow, pMonitor, 0, 0, pMode->width, pMode->height, pMode->refreshRate);
     // glfwMaximizeWindow(pWindow);
 }
 
-void MakeWindowWindowed(const VkOffset2D position, const VkExtent2D size) {
+inline void MakeWindowWindowed(const VkOffset2D position, const VkExtent2D size) {
     const GLFWvidmode* pMode = glfwGetVideoMode(pMonitor);
     glfwSetWindowMonitor(pWindow, nullptr, position.x, position.y, static_cast<int>(size.width), static_cast<int>(size.height), pMode->refreshRate);
 }
