@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <optional>
 #include <print>
 #include <span>
@@ -10,6 +11,7 @@
 
 
 namespace vulkan {
+    constexpr VkExtent2D defaultWindowSize = { 1280, 720 };
 
     struct QueueFamily {
         std::optional<uint32_t> graphicQueueFamily;
@@ -22,10 +24,185 @@ namespace vulkan {
         }
     };
 
+    struct SwapchainDetails {
+    private:
+        VkResult GetSurfaceCapabilities(const VkPhysicalDevice physicalDevice, const VkSurfaceKHR surface) {
+            if (const VkResult result = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physicalDevice, surface, &surfaceCapabilities)) {
+                std::println("[ SwapChainDetails::GetSurfaceCapabilities ] ERROR: Failed to get the surface capabilities! Error code: {}", string_VkResult(result));
+                return result;
+            }
+            return VK_SUCCESS;
+        }
+
+        VkResult GetSurfaceFormats(const VkPhysicalDevice physicalDevice, const VkSurfaceKHR surface) {
+            uint32_t surfaceFormatCount;
+            if (const VkResult result = vkGetPhysicalDeviceSurfaceFormatsKHR(physicalDevice, surface, &surfaceFormatCount, nullptr); result != VK_SUCCESS) {
+                std::println("[ SwapChainDetails::GetSurfaceCapabilities ] ERROR: Failed to get the number of surface formats! Error code: {}", string_VkResult(result));
+                return result;
+            }
+            if (surfaceFormatCount == 0) {
+                std::println("[ SwapChainDetails::GetSurfaceCapabilities ] ERROR: Failed to find any surface formats support vulkan!");
+                return VK_RESULT_MAX_ENUM;
+            }
+            surfaceFormats.resize(surfaceFormatCount);
+            if (const VkResult result = vkGetPhysicalDeviceSurfaceFormatsKHR(physicalDevice, surface, &surfaceFormatCount, surfaceFormats.data()); result != VK_SUCCESS) {
+                std::println("[ SwapChainDetails::GetSurfaceCapabilities ] ERROR: Failed to get the surface formats! Error code: {}", string_VkResult(result));
+                return result;
+            }
+            return VK_SUCCESS;
+        }
+
+        VkResult GetPresentModes(const VkPhysicalDevice physicalDevice, const VkSurfaceKHR surface) {
+            uint32_t presentModeCount;
+            if (const VkResult result = vkGetPhysicalDeviceSurfacePresentModesKHR(physicalDevice, surface, &presentModeCount, nullptr); result != VK_SUCCESS) {
+                std::println("[ SwapChainDetails::GetPresentModes ] ERROR: Failed to get the number of present modes! Error code: {}", string_VkResult(result));
+                return result;
+            }
+            if (presentModeCount == 0) {
+                std::println("[ SwapChainDetails::GetPresentModes ] ERROR: Failed to find any present modes support vulkan!");
+                return VK_RESULT_MAX_ENUM;
+            }
+            presentModes.resize(presentModeCount);
+            if (const VkResult result = vkGetPhysicalDeviceSurfacePresentModesKHR(physicalDevice, surface, &presentModeCount, presentModes.data()); result != VK_SUCCESS) {
+                std::println("[ SwapChainDetails::GetPresentModes ] ERROR: Failed to get the present modes! Error code: {}", string_VkResult(result));
+                return result;
+            }
+            return VK_SUCCESS;
+        }
+
+    public:
+        VkSurfaceCapabilitiesKHR surfaceCapabilities;
+        std::vector<VkSurfaceFormatKHR> surfaceFormats;
+        std::vector<VkPresentModeKHR> presentModes;
+
+        VkResult GetSwapChainDetails(const VkPhysicalDevice physicalDevice, const VkSurfaceKHR surface) {
+            if (const VkResult result = GetSurfaceCapabilities(physicalDevice, surface); result != VK_SUCCESS) {
+                return result;
+            }
+            if (const VkResult result = GetSurfaceFormats(physicalDevice, surface); result != VK_SUCCESS) {
+                return result;
+            }
+            if (const VkResult result = GetPresentModes(physicalDevice, surface); result != VK_SUCCESS) {
+                return result;
+            }
+            return VK_SUCCESS;
+        }
+
+        // 创建交换链时指定最小图像数量
+        [[nodiscard]] uint32_t GetMinImageCount() const {
+            // 交换链图像的数量尽量不要太少，避免阻塞；也不要太多，避免多余的显存开销
+            // 如果允许的最大数量与最小数量不等，则使用最小值 + 1，否则使用最小值
+            return surfaceCapabilities.minImageCount + (surfaceCapabilities.maxImageCount > surfaceCapabilities.minImageCount);
+        }
+
+        // 创建交换链时指定图像范围
+        [[nodiscard]] VkExtent2D GetImageExtent2D() const {
+            // currentExtent 的宽高为 0xFFFFFFFF 时，表示当前 window surface 大小将由交换链范围决定
+            return surfaceCapabilities.currentExtent.width != UINT32_MAX ?
+                surfaceCapabilities.currentExtent :
+                VkExtent2D{
+                    std::ranges::clamp(defaultWindowSize.width, surfaceCapabilities.minImageExtent.width, surfaceCapabilities.maxImageExtent.width),
+                    std::ranges::clamp(defaultWindowSize.height, surfaceCapabilities.minImageExtent.height, surfaceCapabilities.maxImageExtent.height)
+                };
+        }
+
+        [[nodiscard]] VkSurfaceTransformFlagBitsKHR GetPreTransform() const {
+            return surfaceCapabilities.currentTransform;
+        }
+
+        // 创建交换链时指定处理图像透明通道的方式
+        [[nodiscard]] VkCompositeAlphaFlagBitsKHR ChooseCompositeAlpha() const {
+            // 使用用窗口系统相关的指令设定处理透明通道的方式
+            if (surfaceCapabilities.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR) {
+                return VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR;
+            }
+            // 默认不透明
+            return VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+        }
+
+        // 创建交换链时指定图像的用途
+        [[nodiscard]] VkImageUsageFlags ChooseImageUsage() const {
+            // 必须被用作颜色附件
+            VkImageUsageFlags imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+            // 最好还能被用作数据传送的目标，如清屏
+            if (surfaceCapabilities.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_DST_BIT) {
+                imageUsage |= VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+            }
+            // 还可能得被用作数据传送的来源，如实现窗口截屏
+            if (surfaceCapabilities.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) {
+                imageUsage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+            } else {
+                std::println("[ GraphicsBase::GetImageUsageFlags ] WARNING: The surface does not support VK_IMAGE_USAGE_TRANSFER_SRC_BIT!");
+            }
+            return imageUsage;
+        }
+
+        // 创建交换链时指定图像的共享模式
+        [[nodiscard]] static VkSharingMode ChooseImageSharingMode(const QueueFamily& queueFamily) {
+            // 独占模式，一个图像一次只能由一个队列族拥有
+            if (!queueFamily.presentQueueFamily.has_value() || queueFamily.presentQueueFamily.value() == queueFamily.graphicQueueFamily.value()) {
+                return VK_SHARING_MODE_EXCLUSIVE;
+            }
+            return VK_SHARING_MODE_CONCURRENT;
+        }
+
+        // 创建交换链时指定图像格式
+        [[nodiscard]] VkSurfaceFormatKHR ChooseSurfaceFormat() const {
+            // 默认格式应当满足 RGBA 四通道
+            for (const auto& format : surfaceFormats) {
+                if (format.format == VK_FORMAT_R8G8B8A8_UNORM && format.colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) {
+                    return format;
+                }
+                if (format.format == VK_FORMAT_B8G8R8A8_UNORM && format.colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) {
+                    return format;
+                }
+            }
+            return surfaceFormats[0];
+        }
+
+        // 创建交换链时指定图像的呈现模式
+        [[nodiscard]] VkPresentModeKHR ChoosePresentMode(const bool limitFrameRate = true) const {
+            if (!limitFrameRate) {
+                for (const auto& mode : presentModes) {
+                    if (mode == VK_PRESENT_MODE_MAILBOX_KHR) {
+                        return mode;
+                    }
+                }
+            }
+            return VK_PRESENT_MODE_FIFO_KHR;
+        }
+
+    };
+
     class GraphicsBase {
     private:
         GraphicsBase() = default;
-        ~GraphicsBase() = default;
+        ~GraphicsBase() {
+            if (mInstance == VK_NULL_HANDLE) {
+                return;
+            }
+            if (mDevice != VK_NULL_HANDLE) {
+                auto _ = WaitIdle();
+                if (mSwapchain) {
+                    ExecuteCallbacks(destroySwapchainCallbacks);
+                    DestroySwapchainImageViews();
+                    vkDestroySwapchainKHR(mDevice, mSwapchain, nullptr);
+                }
+                ExecuteCallbacks(destroyDeviceCallbacks);
+                vkDestroyDevice(mDevice, nullptr);
+            }
+            if (mSurface != VK_NULL_HANDLE) {
+                vkDestroySurfaceKHR(mInstance, mSurface, nullptr);
+            }
+            if (mDebugMessenger != VK_NULL_HANDLE) {
+                const auto func = reinterpret_cast<PFN_vkDestroyDebugUtilsMessengerEXT>(vkGetInstanceProcAddr(
+                    mInstance, "vkDestroyDebugUtilsMessengerEXT"));
+                if (func) {
+                    func(mInstance, mDebugMessenger, nullptr);
+                }
+            }
+            vkDestroyInstance(mInstance, nullptr);
+        }
 
         uint32_t apiVersion = VK_API_VERSION_1_0;
 
@@ -175,13 +352,77 @@ namespace vulkan {
             return VK_SUCCESS;
         }
 
-        std::vector<VkSurfaceFormatKHR> availableSurfaceFormats;
+        SwapchainDetails mSwapchainDetails{};
+        // std::vector<VkSurfaceFormatKHR> availableSurfaceFormats;
 
         VkSwapchainKHR mSwapchain{};
         std::vector<VkImage> mSwapchainImages;
         std::vector<VkImageView> mSwapchainImageViews;
         // 保存交换链的创建信息以便重建交换链
         VkSwapchainCreateInfoKHR mSwapchainCreateInfo{};
+
+        std::vector<void(*)()> createSwapchainCallbacks{};
+        std::vector<void(*)()> destroySwapchainCallbacks{};
+
+        std::vector<void(*)()> createDeviceCallbacks{};
+        std::vector<void(*)()> destroyDeviceCallbacks{};
+
+        static void ExecuteCallbacks(const std::vector<void(*)()> &callbacks) {
+            for (const auto& callback : callbacks) {
+                callback();
+            }
+        }
+
+        VkResult CreateSwapchainInternal() {
+            // 创建交换链
+            if (const VkResult result = vkCreateSwapchainKHR(mDevice, &mSwapchainCreateInfo, nullptr, &mSwapchain); result != VK_SUCCESS) {
+                std::println("[ GraphicsBase::CreateSwapchainInternal ] ERROR: Failed to create a swapchain! Error code: {}", string_VkResult(result));
+                return result;
+            }
+            // 获取交换链图像
+            uint32_t swapchainImageCount = 0;
+            if (const VkResult result = vkGetSwapchainImagesKHR(mDevice, mSwapchain, &swapchainImageCount, nullptr); result != VK_SUCCESS) {
+                std::println("[ GraphicsBase::CreateSwapchainInternal ] ERROR: Failed to get the swapchain images count! Error code: {}", string_VkResult(result));
+                return result;
+            }
+            mSwapchainImages.resize(swapchainImageCount);
+            if (const VkResult result = vkGetSwapchainImagesKHR(mDevice, mSwapchain, &swapchainImageCount, mSwapchainImages.data()); result != VK_SUCCESS) {
+                std::println("[ GraphicsBase::CreateSwapchainInternal ] ERROR: Failed to get the swapchain images! Error code: {}", string_VkResult(result));
+                return result;
+            }
+            // 为交换链图像创建 ImageView
+            mSwapchainImageViews.resize(swapchainImageCount);
+            for (auto i = 0; i < swapchainImageCount; i++) {
+                const VkImageViewCreateInfo imageViewCreateInfo = {
+                    .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+                    .image = mSwapchainImages[i],
+                    .viewType = VK_IMAGE_VIEW_TYPE_2D,
+                    .format = mSwapchainCreateInfo.imageFormat,
+                    .subresourceRange = {
+                        .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+                        .baseMipLevel = 0,
+                        .levelCount = 1,
+                        .baseArrayLayer = 0,
+                        .layerCount = 1,
+                    }
+                };
+                if (const VkResult result = vkCreateImageView(mDevice, &imageViewCreateInfo, nullptr, &mSwapchainImageViews[i]); result != VK_SUCCESS) {
+                    std::println("[ GraphicsBase::CreateSwapchainInternal ] ERROR: Failed to create a swapchain image view! Error code: {}", string_VkResult(result));
+                    return result;
+                }
+            }
+            return VK_SUCCESS;
+        }
+
+        void DestroySwapchainImageViews() {
+            for (const auto& imageView : mSwapchainImageViews) {
+                if (imageView == VK_NULL_HANDLE) {
+                    continue;
+                }
+                vkDestroyImageView(mDevice, imageView, nullptr);
+            }
+            mSwapchainImageViews.clear();
+        }
 
     public:
 
@@ -371,15 +612,15 @@ namespace vulkan {
         }
 
         [[nodiscard]] uint32_t GraphicQueueFamilyIndex() const {
-            return mQueueFamily.graphicQueueFamily.has_value() ? mQueueFamily.graphicQueueFamily.value() : VK_QUEUE_FAMILY_IGNORED;
+            return mQueueFamily.graphicQueueFamily.value_or(VK_QUEUE_FAMILY_IGNORED);
         }
 
         [[nodiscard]] uint32_t PresentQueueFamilyIndex() const {
-            return mQueueFamily.presentQueueFamily.has_value() ? mQueueFamily.presentQueueFamily.value() : VK_QUEUE_FAMILY_IGNORED;
+            return mQueueFamily.presentQueueFamily.value_or(VK_QUEUE_FAMILY_IGNORED);
         }
 
         [[nodiscard]] uint32_t ComputeQueueFamilyIndex() const {
-            return mQueueFamily.computeQueueFamily.has_value() ? mQueueFamily.computeQueueFamily.value() : VK_QUEUE_FAMILY_IGNORED;
+            return mQueueFamily.computeQueueFamily.value_or(VK_QUEUE_FAMILY_IGNORED);
         }
 
         [[nodiscard]] VkQueue GraphicQueue() const {
@@ -494,6 +735,7 @@ namespace vulkan {
             if (ComputeQueueFamilyIndex() != VK_QUEUE_FAMILY_IGNORED) {
                 vkGetDeviceQueue(mDevice, ComputeQueueFamilyIndex(), 0, &mComputeQueue);
             }
+            ExecuteCallbacks(createDeviceCallbacks);
             return VK_SUCCESS;
 
         }
@@ -504,17 +746,17 @@ namespace vulkan {
             mDeviceExtensions = extensionNames;
         }
 
-        [[nodiscard]] const VkFormat& AvailableSurfaceFormats(const uint32_t index) const {
-            return availableSurfaceFormats[index].format;
-        }
+        // [[nodiscard]] const VkFormat& AvailableSurfaceFormats(const uint32_t index) const {
+        //     return availableSurfaceFormats[index].format;
+        // }
 
-        [[nodiscard]] const VkColorSpaceKHR& AvailableSurfaceColorSpaceKhr(const uint32_t index) const {
-            return availableSurfaceFormats[index].colorSpace;
-        }
+        // [[nodiscard]] const VkColorSpaceKHR& AvailableSurfaceColorSpaceKhr(const uint32_t index) const {
+        //     return availableSurfaceFormats[index].colorSpace;
+        // }
 
-        [[nodiscard]] uint32_t AvailableSurfaceFormatCount() const {
-            return availableSurfaceFormats.size();
-        }
+        // [[nodiscard]] uint32_t AvailableSurfaceFormatCount() const {
+        //     return availableSurfaceFormats.size();
+        // }
 
         [[nodiscard]] VkSwapchainKHR Swapchain() const {
             return mSwapchain;
@@ -536,13 +778,124 @@ namespace vulkan {
             return mSwapchainCreateInfo;
         }
 
-        VkResult GetSurfaceFormats();
+        void AddCreateSwapchainCallback(void(*function)()) {
+            createSwapchainCallbacks.push_back(function);
+        }
 
-        VkResult SetSurfaceFormat(VkSurfaceFormatKHR surfaceFormat);
+        void AddDestroySwapchainCallback(void(*function)()) {
+            destroySwapchainCallbacks.push_back(function);
+        }
 
-        VkResult CreateSwapchain(bool limitFrameRate = true, VkSwapchainCreateFlagsKHR flags = 0);
+        void AddCreateDeviceCallback(void(*function)()) {
+            createDeviceCallbacks.push_back(function);
+        }
 
-        VkResult RecreateSwapchain();
+        void AddDestroyDeviceCallback(void(*function)()) {
+            destroyDeviceCallbacks.push_back(function);
+        }
+
+        VkResult CreateSwapchain(const bool limitFrameRate = true, const VkSwapchainCreateFlagsKHR flags = 0) {
+            mSwapchainDetails.GetSwapChainDetails(mPhysicalDevice, mSurface);
+            const auto minImageCount = mSwapchainDetails.GetMinImageCount();
+            const auto surfaceFormat = mSwapchainDetails.ChooseSurfaceFormat();
+            const auto imageExtent = mSwapchainDetails.GetImageExtent2D();
+            const auto imageUsage = mSwapchainDetails.ChooseImageUsage();
+            const auto compositeAlpha = mSwapchainDetails.ChooseCompositeAlpha();
+            const auto presentMode = mSwapchainDetails.ChoosePresentMode(limitFrameRate);
+
+            const VkSharingMode imageSharingMode = mQueueFamily.presentQueueFamily == mQueueFamily.graphicQueueFamily ? VK_SHARING_MODE_EXCLUSIVE : VK_SHARING_MODE_CONCURRENT;
+            const uint32_t queueFamilyIndexCount = imageSharingMode == VK_SHARING_MODE_EXCLUSIVE ? 0 : 2;
+            const uint32_t* pQueueFamilyIndices = imageSharingMode == VK_SHARING_MODE_EXCLUSIVE ? nullptr : new uint32_t[2]{mQueueFamily.graphicQueueFamily.value(), mQueueFamily.presentQueueFamily.value()};
+
+            mSwapchainCreateInfo = {
+                .sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR,
+                .flags = flags,
+                .surface = mSurface,
+                .minImageCount = minImageCount,
+                .imageFormat = surfaceFormat.format,
+                .imageColorSpace = surfaceFormat.colorSpace,
+                .imageExtent = imageExtent,
+                .imageArrayLayers = 1,
+                .imageUsage = imageUsage,
+                .imageSharingMode = imageSharingMode,
+                .queueFamilyIndexCount = queueFamilyIndexCount,
+                .pQueueFamilyIndices = pQueueFamilyIndices,
+                .preTransform = mSwapchainDetails.GetPreTransform(),
+                .compositeAlpha = compositeAlpha,
+                .presentMode = presentMode,
+                .clipped = VK_TRUE,
+            };
+
+            if (const VkResult result = CreateSwapchainInternal(); result != VK_SUCCESS) {
+                return result;
+            }
+            ExecuteCallbacks(createSwapchainCallbacks);
+            return VK_SUCCESS;
+        }
+
+        VkResult RecreateSwapchain() {
+            mSwapchainDetails.GetSwapChainDetails(mPhysicalDevice, mSurface);
+            if (mSwapchainDetails.surfaceCapabilities.currentExtent.width == 0 || mSwapchainDetails.surfaceCapabilities.currentExtent.height == 0) {
+                return VK_SUBOPTIMAL_KHR;
+            }
+            mSwapchainCreateInfo.imageExtent = mSwapchainDetails.surfaceCapabilities.currentExtent;
+            mSwapchainCreateInfo.oldSwapchain = mSwapchain;
+            VkResult result = vkQueueWaitIdle(mGraphicQueue);
+            if (result == VK_SUCCESS && mGraphicQueue != mPresentQueue) {
+                result = vkQueueWaitIdle(mPresentQueue);
+            }
+            if (result != VK_SUCCESS) {
+                std::println("[ GraphicsBase::RecreateSwapchain ] ERROR: Failed to wait for idle queues! Error code: {}", string_VkResult(result));
+                return result;
+            }
+            ExecuteCallbacks(destroySwapchainCallbacks);
+            DestroySwapchainImageViews();
+            if (result = CreateSwapchainInternal(); result != VK_SUCCESS) {
+                return result;
+            }
+            ExecuteCallbacks(createSwapchainCallbacks);
+            return VK_SUCCESS;
+        }
+
+        [[nodiscard]] VkResult WaitIdle() const {
+            const VkResult result = vkDeviceWaitIdle(mDevice);
+            if (result != VK_SUCCESS) {
+                std::println("[ GraphicsBase::WaitIdle ] ERROR: Failed to wait for idle device! Error code: {}", string_VkResult(result));
+            }
+            return result;
+        }
+
+        VkResult RecreateDevice(const VkDeviceCreateFlags flags) {
+            if (mDevice != VK_NULL_HANDLE) {
+                if (const VkResult result = WaitIdle();
+                    result != VK_SUCCESS && result != VK_ERROR_DEVICE_LOST) {
+                    if (mSwapchain != VK_NULL_HANDLE) {
+                        ExecuteCallbacks(destroySwapchainCallbacks);
+                        DestroySwapchainImageViews();
+                        vkDestroySwapchainKHR(mDevice, mSwapchain, nullptr);
+                        mSwapchain = VK_NULL_HANDLE;
+                        mSwapchainCreateInfo = {};
+                    }
+                    ExecuteCallbacks(destroyDeviceCallbacks);
+                    vkDestroyDevice(mDevice, nullptr);
+                    mDevice = VK_NULL_HANDLE;
+                    }
+            }
+            return CreateDevice(flags);
+        }
+
+        void Terminate() {
+            this->~GraphicsBase();
+            mInstance = VK_NULL_HANDLE;
+            mPhysicalDevice = VK_NULL_HANDLE;
+            mDevice = VK_NULL_HANDLE;
+            mSurface = VK_NULL_HANDLE;
+            mSwapchain = VK_NULL_HANDLE;
+            delete[] mSwapchainCreateInfo.pQueueFamilyIndices;
+            mSwapchainCreateInfo = {};
+            mDebugMessenger = VK_NULL_HANDLE;
+        }
+
     };
 
 }

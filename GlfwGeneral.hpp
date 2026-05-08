@@ -19,6 +19,7 @@ inline bool InitWindow(const VkExtent2D size, const bool fullscreen = false, con
         std::println("[ InitWindow ] ERROR: Failed to initialize GLFW");
         return false;
     }
+    std::println("[ InitWindow ] INFO: GLFW initialized");
     glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
     glfwWindowHint(GLFW_RESIZABLE, resizable);
 
@@ -34,6 +35,7 @@ inline bool InitWindow(const VkExtent2D size, const bool fullscreen = false, con
         glfwTerminate();
         return false;
     }
+    std::println("[ InitWindow ] INFO: GLFW window created");
 
     uint32_t extensionCount = 0;
     const char** extensionNames = glfwGetRequiredInstanceExtensions(&extensionCount);
@@ -53,6 +55,7 @@ inline bool InitWindow(const VkExtent2D size, const bool fullscreen = false, con
         glfwTerminate();
         return false;
     }
+    std::println("[ InitWindow ] INFO: Vulkan instance created");
 
     // 创建 window surface
     VkSurfaceKHR surface = VK_NULL_HANDLE;
@@ -62,28 +65,33 @@ inline bool InitWindow(const VkExtent2D size, const bool fullscreen = false, con
         return false;
     }
     GraphicsBase::Base().SetSurface(surface);
+    std::println("[ InitWindow ] INFO: Window surface created");
 
     // 获取并选择物理设备
     if (GraphicsBase::Base().GetPhysicalDevices() != VK_SUCCESS) {
         std::println("[ InitWindow ] ERROR: Failed to get physical devices");
-        glfwTerminate();
         return false;
     }
     if (const VkResult result = GraphicsBase::Base().ChoosePhysicalDevice(); result != VK_SUCCESS) {
         std::println("[ InitWindow ] ERROR: Failed to choose physical device: {}! Error code: {}", string_VkResult(result));
-        glfwTerminate();
         return false;
     }
+    std::println("[ InitWindow ] INFO: Physical device chosen");
     // 创建逻辑设备
     if (GraphicsBase::Base().CreateDevice() != VK_SUCCESS) {
-        std::println("[ InitWindow ] ERROR: Failed to create logical device");
-        glfwTerminate();
         return false;
     }
+    std::println("[ InitWindow ] INFO: Logical device created");
+    // 创建交换链
+    if (GraphicsBase::Base().CreateSwapchain(limitFps) != VK_SUCCESS) {
+        return false;
+    }
+    std::println("[ InitWindow ] INFO: Swapchain created");
     return true;
 }
 
 inline void TerminateWindow() {
+    auto _ = GraphicsBase::Base().WaitIdle();
     glfwTerminate();
 }
 
