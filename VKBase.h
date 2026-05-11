@@ -9,9 +9,91 @@
 
 #include "EasyVkStart.h"
 
+#define VK_RESULT_THROW
+
+#ifndef NDEBUG
+#define ENABLE_DEBUG_MSG true
+#else
+#define ENABLE_DEBUG_MSG false
+#endif
+
+#define DestroyHandleBy(Func) if (handle) { Func(graphicsBase::Base().Device(), handle, nullptr); handle = VK_NULL_HANDLE; }
+#define MoveHandle handle = other.handle; other.handle = VK_NULL_HANDLE;
+#define DefineHandleTypeOperator operator decltype(handle)() const { return handle; }
+#define DefineAddressFunction const decltype(handle)* Address() const { return &handle; }
+#define ExecuteOnce(...) { static bool executed = false; if (executed) return __VA_ARGS__; executed = true; }
+
+
 
 namespace vulkan {
     constexpr VkExtent2D defaultWindowSize = { 1280, 720 };
+
+#ifdef VK_RESULT_THROW
+    class result_t {
+        VkResult result;
+
+    public:
+        inline static void(*callback_throw)(VkResult) = nullptr;
+
+        // ReSharper disable once CppNonExplicitConvertingConstructor
+        result_t(const VkResult result) : result(result) {}
+        result_t(result_t&& other)  noexcept : result(other.result) {
+            other.result = VK_SUCCESS;
+        }
+        ~result_t() noexcept(false) {
+            if (static_cast<uint32_t>(result) < VK_RESULT_MAX_ENUM)
+                return;
+            if (callback_throw)
+                callback_throw(result);
+            throw result; // NOLINT(*-exception-baseclass)
+        }
+        // ReSharper disable once CppNonExplicitConversionOperator
+        operator VkResult() const {
+            return result;
+        }
+    };
+
+#elifdef VK_RESULT_NODISCARD
+    struct [[nodiscard]] result_t {
+        VkResult result;
+        explicit result_t(const VkResult result) : result(result) {}
+        explicit operator VkResult() const {
+            return result;
+        }
+    };
+#else
+using result_t = VkResult;
+#endif
+
+    template<typename T>
+    class arrayRef {
+        T* const pArray = nullptr;
+        size_t length = 0;
+    public:
+        arrayRef() = default;
+        explicit arrayRef(T& data) : pArray(&data), length(1) {}
+        template<size_t N>
+        explicit arrayRef(T(&data)[N]) : pArray(data), length(N) {}
+        template<typename R>
+        explicit arrayRef(R&& range) requires requires(R r) {
+            requires std::ranges::contiguous_range<R>;
+            requires std::ranges::sized_range<R>;
+            requires std::ranges::borrowed_range<R>;
+            requires std::convertible_to<decltype(std::ranges::data(r)), T*>;
+            requires sizeof(std::iter_value_t<R>) == sizeof(T);
+        } : pArray(std::ranges::data(range)), length(std::ranges::size(range)) {}
+        explicit arrayRef(const arrayRef<std::remove_const_t<T>>& other) :  pArray(other.Pointer()), length(other.length) {}
+        T* Pointer() const {
+            return pArray;
+        }
+        [[nodiscard]] size_t Length() const {
+            return length;
+        }
+        T& operator[](size_t index) const {return pArray[index];}
+        T* begin() const {return pArray;}
+        T* end() const {return pArray + length;}
+        arrayRef& operator=(const arrayRef&) = delete;
+    };
 
     struct QueueFamily {
         std::optional<uint32_t> graphicQueueFamily;
@@ -26,7 +108,7 @@ namespace vulkan {
 
     struct SwapchainDetails {
     private:
-        VkResult GetSurfaceCapabilities(const VkPhysicalDevice physicalDevice, const VkSurfaceKHR surface) {
+        result_t GetSurfaceCapabilities(const VkPhysicalDevice physicalDevice, const VkSurfaceKHR surface) {
             if (const VkResult result = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physicalDevice, surface, &surfaceCapabilities)) {
                 std::println("[ SwapChainDetails::GetSurfaceCapabilities ] ERROR: Failed to get the surface capabilities! Error code: {}", string_VkResult(result));
                 return result;
@@ -34,7 +116,7 @@ namespace vulkan {
             return VK_SUCCESS;
         }
 
-        VkResult GetSurfaceFormats(const VkPhysicalDevice physicalDevice, const VkSurfaceKHR surface) {
+        result_t GetSurfaceFormats(const VkPhysicalDevice physicalDevice, const VkSurfaceKHR surface) {
             uint32_t surfaceFormatCount;
             if (const VkResult result = vkGetPhysicalDeviceSurfaceFormatsKHR(physicalDevice, surface, &surfaceFormatCount, nullptr); result != VK_SUCCESS) {
                 std::println("[ SwapChainDetails::GetSurfaceCapabilities ] ERROR: Failed to get the number of surface formats! Error code: {}", string_VkResult(result));
@@ -52,7 +134,7 @@ namespace vulkan {
             return VK_SUCCESS;
         }
 
-        VkResult GetPresentModes(const VkPhysicalDevice physicalDevice, const VkSurfaceKHR surface) {
+        result_t GetPresentModes(const VkPhysicalDevice physicalDevice, const VkSurfaceKHR surface) {
             uint32_t presentModeCount;
             if (const VkResult result = vkGetPhysicalDeviceSurfacePresentModesKHR(physicalDevice, surface, &presentModeCount, nullptr); result != VK_SUCCESS) {
                 std::println("[ SwapChainDetails::GetPresentModes ] ERROR: Failed to get the number of present modes! Error code: {}", string_VkResult(result));
@@ -75,7 +157,7 @@ namespace vulkan {
         std::vector<VkSurfaceFormatKHR> surfaceFormats;
         std::vector<VkPresentModeKHR> presentModes;
 
-        VkResult GetSwapChainDetails(const VkPhysicalDevice physicalDevice, const VkSurfaceKHR surface) {
+        result_t GetSwapChainDetails(const VkPhysicalDevice physicalDevice, const VkSurfaceKHR surface) {
             if (const VkResult result = GetSurfaceCapabilities(physicalDevice, surface); result != VK_SUCCESS) {
                 return result;
             }
@@ -278,7 +360,7 @@ namespace vulkan {
             };
         }
 
-        VkResult CreateDebugMessenger() {
+        result_t CreateDebugMessenger() {
             const auto vkCreateDebugUtilsMessenger = reinterpret_cast<PFN_vkCreateDebugUtilsMessengerEXT>(vkGetInstanceProcAddr(mInstance, "vkCreateDebugUtilsMessengerEXT"));
             if (vkCreateDebugUtilsMessenger == nullptr) {
                 std::println("[ GraphicsBase::CreateDebugMessenger ] ERROR: Failed to get the vkCreateDebugUtilsMessengerEXT function!");
@@ -308,7 +390,7 @@ namespace vulkan {
 
         std::vector<const char*> mDeviceExtensions;
 
-        VkResult FindQueueFamilyIndices(
+        result_t FindQueueFamilyIndices(
             const VkPhysicalDevice pPhysicalDevice,
             QueueFamily& queueFamily
         ) const {
@@ -373,7 +455,7 @@ namespace vulkan {
             }
         }
 
-        VkResult CreateSwapchainInternal() {
+        result_t CreateSwapchainInternal() {
             // 创建交换链
             if (const VkResult result = vkCreateSwapchainKHR(mDevice, &mSwapchainCreateInfo, nullptr, &mSwapchain); result != VK_SUCCESS) {
                 std::println("[ GraphicsBase::CreateSwapchainInternal ] ERROR: Failed to create a swapchain! Error code: {}", string_VkResult(result));
@@ -430,7 +512,7 @@ namespace vulkan {
             return apiVersion;
         }
 
-        VkResult UseLatestApiVersion() {
+        result_t UseLatestApiVersion() {
             if (vkGetInstanceProcAddr(VK_NULL_HANDLE, "vkEnumerateInstanceVersion")) {
                 return vkEnumerateInstanceVersion(&apiVersion);
             }
@@ -466,23 +548,18 @@ namespace vulkan {
             AddLayerOrExtension(mInstanceExtensions, extensionName);
         }
 
-        VkResult CreateInstance(const VkInstanceCreateFlags flags = 0) {
-#ifndef NDEBUG
-            AddInstanceLayer("VK_LAYER_KHRONOS_validation");
-            AddInstanceExtension(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
-            VkDebugUtilsMessengerCreateInfoEXT debugUtilsMessengerCreateInfo{};
-            populateDebugMessengerCreateInfo(debugUtilsMessengerCreateInfo);
-#endif
+        result_t CreateInstance(const VkInstanceCreateFlags flags = 0) {
+            if constexpr (ENABLE_DEBUG_MSG) {
+                AddInstanceLayer("VK_LAYER_KHRONOS_validation");
+                AddInstanceExtension(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
+            }
             const VkApplicationInfo applicationInfo = {
                 .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
                 .pApplicationName = "EasyVulkan",
                 .apiVersion = apiVersion,
             };
-            const VkInstanceCreateInfo instanceCreateInfo = {
+            VkInstanceCreateInfo instanceCreateInfo = {
                 .sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
-#ifndef NDEBUG
-                .pNext = &debugUtilsMessengerCreateInfo,
-#endif
                 .flags = flags,
                 .pApplicationInfo = &applicationInfo,
                 .enabledLayerCount = static_cast<uint32_t>(mInstanceLayers.size()),
@@ -491,6 +568,11 @@ namespace vulkan {
                 .ppEnabledExtensionNames = mInstanceExtensions.data(),
 
             };
+            if constexpr (ENABLE_DEBUG_MSG) {
+                VkDebugUtilsMessengerCreateInfoEXT debugUtilsMessengerCreateInfo{};
+                populateDebugMessengerCreateInfo(debugUtilsMessengerCreateInfo);
+                instanceCreateInfo.pNext = &debugUtilsMessengerCreateInfo;
+            }
 
             if (const VkResult result = vkCreateInstance(&instanceCreateInfo, nullptr, &mInstance); result != VK_SUCCESS) {
                 std::println("[ GraphicsBase::CreateInstance ] ERROR: Failed to create a vulkan instance! Error code: {}", static_cast<int32_t>(result));
@@ -503,7 +585,7 @@ namespace vulkan {
             return VK_SUCCESS;
         }
 
-        static VkResult CheckInstanceLayers(std::span<const char*> layerNamesToCheck) {
+        static result_t CheckInstanceLayers(std::span<const char*> layerNamesToCheck) {
             uint32_t layerCount = 0;
             std::vector<VkLayerProperties> availableLayers;
             if (const VkResult result = vkEnumerateInstanceLayerProperties(&layerCount, nullptr)) {
@@ -533,7 +615,7 @@ namespace vulkan {
             mInstanceLayers = layerNames;
         }
 
-        static VkResult CheckInstanceExtensions(std::span<const char*> extensionNamesToCheck, const char* layerName = nullptr) {
+        static result_t CheckInstanceExtensions(std::span<const char*> extensionNamesToCheck, const char* layerName = nullptr) {
             uint32_t extensionCount;
             std::vector<VkExtensionProperties> availableExtensions;
             if (const VkResult result = vkEnumerateInstanceExtensionProperties(layerName, &extensionCount, nullptr)) {
@@ -643,7 +725,7 @@ namespace vulkan {
             AddLayerOrExtension(mDeviceExtensions, extensionName);
         }
 
-        VkResult GetPhysicalDevices() {
+        result_t GetPhysicalDevices() {
             uint32_t physicalDeviceCount;
             if (const VkResult result = vkEnumeratePhysicalDevices(mInstance, &physicalDeviceCount, nullptr); result != VK_SUCCESS) {
                 std::println("[ GraphicsBase::GetPhysicalDevices ] ERROR: Failed to get the number of physical devices! Error code: {}", string_VkResult(result));
@@ -661,7 +743,7 @@ namespace vulkan {
             return VK_SUCCESS;
         }
 
-        VkResult ChoosePhysicalDevice() {
+        result_t ChoosePhysicalDevice() {
             // 选择第一个支持的物理设备
             for (const auto &pPhysicalDevice : availablePhysicalDevices) {
                 QueueFamily pQueueFamily;
@@ -678,7 +760,7 @@ namespace vulkan {
             return VK_RESULT_MAX_ENUM;
         }
 
-        VkResult CreateDevice(const VkDeviceCreateFlags flags = 0) {
+        result_t CreateDevice(const VkDeviceCreateFlags flags = 0) {
             constexpr float queuePriority = 1.0f;
             std::array<VkDeviceQueueCreateInfo, 3> queueCreateInfos{
                 VkDeviceQueueCreateInfo{
@@ -740,7 +822,7 @@ namespace vulkan {
 
         }
 
-        VkResult CheckDeviceExtensions(std::span<const char*> extensionNamesToCheck, const char* layerName = nullptr);
+        result_t CheckDeviceExtensions(std::span<const char*> extensionNamesToCheck, const char* layerName = nullptr);
 
         void DeviceExtensions(const std::vector<const char*>& extensionNames) {
             mDeviceExtensions = extensionNames;
@@ -794,7 +876,7 @@ namespace vulkan {
             destroyDeviceCallbacks.push_back(function);
         }
 
-        VkResult CreateSwapchain(const bool limitFrameRate = true, const VkSwapchainCreateFlagsKHR flags = 0) {
+        result_t CreateSwapchain(const bool limitFrameRate = true, const VkSwapchainCreateFlagsKHR flags = 0) {
             mSwapchainDetails.GetSwapChainDetails(mPhysicalDevice, mSurface);
             const auto minImageCount = mSwapchainDetails.GetMinImageCount();
             const auto surfaceFormat = mSwapchainDetails.ChooseSurfaceFormat();
@@ -833,7 +915,7 @@ namespace vulkan {
             return VK_SUCCESS;
         }
 
-        VkResult RecreateSwapchain() {
+        result_t RecreateSwapchain() {
             mSwapchainDetails.GetSwapChainDetails(mPhysicalDevice, mSurface);
             if (mSwapchainDetails.surfaceCapabilities.currentExtent.width == 0 || mSwapchainDetails.surfaceCapabilities.currentExtent.height == 0) {
                 return VK_SUBOPTIMAL_KHR;
@@ -857,7 +939,7 @@ namespace vulkan {
             return VK_SUCCESS;
         }
 
-        [[nodiscard]] VkResult WaitIdle() const {
+        [[nodiscard]] result_t WaitIdle() const {
             const VkResult result = vkDeviceWaitIdle(mDevice);
             if (result != VK_SUCCESS) {
                 std::println("[ GraphicsBase::WaitIdle ] ERROR: Failed to wait for idle device! Error code: {}", string_VkResult(result));
@@ -865,7 +947,7 @@ namespace vulkan {
             return result;
         }
 
-        VkResult RecreateDevice(const VkDeviceCreateFlags flags) {
+        result_t RecreateDevice(const VkDeviceCreateFlags flags) {
             if (mDevice != VK_NULL_HANDLE) {
                 if (const VkResult result = WaitIdle();
                     result != VK_SUCCESS && result != VK_ERROR_DEVICE_LOST) {
