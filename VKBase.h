@@ -256,6 +256,126 @@ using result_t = VkResult;
 
     };
 
+    class Fence {
+        VkFence mHandle = VK_NULL_HANDLE;
+        VkDevice mDevice = VK_NULL_HANDLE;
+    public:
+        result_t Create(VkFenceCreateInfo& createInfo) {
+            createInfo.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+            if (const VkResult result = vkCreateFence(mDevice, &createInfo, nullptr, &mHandle); result != VK_SUCCESS) {
+                std::println("[ fence::Create ] ERROR: Failed to create fence! Error code: {}", string_VkResult(result));
+                return result;
+            }
+            return VK_SUCCESS;
+        }
+
+        result_t Create(const VkFenceCreateInfo& createInfo) {
+            if (const VkResult result = vkCreateFence(mDevice, &createInfo, nullptr, &mHandle); result != VK_SUCCESS) {
+                std::println("[ fence::Create ] ERROR: Failed to create fence! Error code: {}", string_VkResult(result));
+                return result;
+            }
+            return VK_SUCCESS;
+        }
+
+        result_t Create(const VkFenceCreateFlags flags = 0) {
+            VkFenceCreateInfo createInfo{
+                .flags = flags
+            };
+            return Create(createInfo);
+        }
+
+        Fence(const VkDevice device, VkFenceCreateInfo& createInfo) {
+            mDevice = device;
+            Create(createInfo);
+        }
+        // 默认构造器创建未置位的栅栏
+        explicit Fence(const VkDevice device, const VkFenceCreateFlags flags = 0) {
+            mDevice = device;
+            Create(flags);
+        }
+        Fence(Fence&& other) noexcept {
+            mHandle = other.mHandle;
+            other.mHandle = VK_NULL_HANDLE;
+            other.mDevice = VK_NULL_HANDLE;
+        }
+        ~Fence() {
+            if (mDevice != VK_NULL_HANDLE) {
+                vkDestroyFence(mDevice, mHandle, nullptr);
+            }
+            mHandle = VK_NULL_HANDLE;
+            mDevice = VK_NULL_HANDLE;
+        }
+
+        [[nodiscard]] result_t Wait() const {
+            if (const VkResult result = vkWaitForFences(mDevice, 1, &mHandle, VK_FALSE, UINT64_MAX); result != VK_SUCCESS) {
+                std::println("[ fence::Wait ] ERROR: Failed to wait for fence! Error code: {}", string_VkResult(result));
+                return result;
+            }
+            return VK_SUCCESS;
+        }
+
+        [[nodiscard]] result_t Reset() const {
+            if (const VkResult result = vkResetFences(mDevice, 1, &mHandle); result != VK_SUCCESS) {
+                std::println("[ fence::Reset ] ERROR: Failed to reset fence! Error code: {}", string_VkResult(result));
+                return result;
+            }
+            return VK_SUCCESS;
+        }
+
+        [[nodiscard]] result_t WaitAndReset() const {
+            if (const VkResult result = Wait(); result != VK_SUCCESS) {
+                return result;
+            }
+            return Reset();
+        }
+
+        [[nodiscard]] result_t Status() const {
+            const VkResult result = vkGetFenceStatus(mDevice, mHandle);
+            if (result < 0) {
+                std::println("[ fence::Status ] ERROR: Failed to get fence status! Error code: {}", string_VkResult(result));
+            }
+            return result;
+        }
+    };
+
+    class Semaphore {
+        VkSemaphore mHandle = VK_NULL_HANDLE;
+        VkDevice mDevice = VK_NULL_HANDLE;
+    public:
+        result_t Create(VkSemaphoreCreateInfo& createInfo) {
+            createInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+            if (const VkResult result = vkCreateSemaphore(mDevice, &createInfo, nullptr, &mHandle); result != VK_SUCCESS) {
+                std::println("[ semaphore::Create ] ERROR: Failed to create semaphore! Error code: {}", string_VkResult(result));
+                return result;
+            }
+            return VK_SUCCESS;
+        }
+        result_t Create(/*VkSemaphoreCreateFlags flags*/) {
+            VkSemaphoreCreateInfo createInfo{};
+            return Create(createInfo);
+        }
+
+        Semaphore(const VkDevice device, VkSemaphoreCreateInfo& createInfo) {
+            mDevice = device;
+            Create(createInfo);
+        }
+
+        explicit Semaphore(const VkDevice device) {
+            mDevice = device;
+            Create();
+        }
+        ~Semaphore() {
+            if (mHandle != VK_NULL_HANDLE) {
+                vkDestroySemaphore(mDevice, mHandle, nullptr);
+            }
+            mHandle = VK_NULL_HANDLE;
+            mDevice = VK_NULL_HANDLE;
+        }
+
+
+    };
+
+
     class GraphicsBase {
     private:
         GraphicsBase() = default;
